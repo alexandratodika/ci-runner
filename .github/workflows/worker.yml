@@ -1,0 +1,81 @@
+name: Worker
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '*/30 * * * *'
+
+concurrency:
+  group: worker-single-instance
+  cancel-in-progress: false
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify helpers
+        run: python -m unittest discover -s tests -v
+      - name: Run background worker
+        env:
+          RUNTIME_PAT: ${{ secrets.RUNTIME_PAT }}
+          RUNTIME_REPO: ${{ secrets.RUNTIME_REPO }}
+          APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
+        run: |
+          set +x
+          if [ -z "${RUNTIME_PAT:-}" ] || [ -z "${RUNTIME_REPO:-}" ]; then
+            echo "Runtime secrets not configured yet; skipping worker start."
+            exit 0
+          fi
+          APP_DIR="$RUNNER_TEMP/app_work"
+          STATE_DIR="$RUNNER_TEMP/app_state"
+          LOG_FILE="$RUNNER_TEMP/worker.log"
+          python "$GITHUB_WORKSPACE/bootstrap.py" "$APP_DIR" "$STATE_DIR"
+
+          if [ -f "$APP_DIR/requirements.txt" ]; then
+            pip install --quiet -r "$APP_DIR/requirements.txt"
+          fi
+
+          (
+            while true; do
+              sleep 180
+              python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR" >/dev/null 2>&1 || true
+            done
+          ) &
+          SYNC_PID=$!
+
+          (
+            END_TS=$(( $(date +%s) + 19500 ))
+            while [ "$(date +%s)" -lt "$END_TS" ]; do
+              python "$GITHUB_WORKSPACE/run_app.py" "$APP_DIR" >> "$LOG_FILE" 2>&1 || true
+              sleep 3
+            done
+          ) &
+          APP_PID=$!
+
+          sleep 19505 || true
+          kill -INT "$APP_PID" "$SYNC_PID" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR"
+
+          if [ -n "${RUNTIME_PAT:-}" ]; then
+            curl -sS -X POST \
+              -H "Authorization: token ${RUNTIME_PAT}" \
+              -H "Accept: application/vnd.github.v3+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/worker.yml/dispatches" \
+              -d '{"ref":"main"}' >/dev/null || true
+          fi
+      - name: Persist state on exit
+        if: always()
+        run: |
+          pkill -INT -f "run_app.py" 2>/dev/null || true
+          sleep 2
+          python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
