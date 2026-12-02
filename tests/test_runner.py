@@ -86,6 +86,55 @@ class RunnerTests(unittest.TestCase):
             )
             self.assertTrue(pushed4)
 
+    def test_force_with_lease_blocks_stale_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bare = root / "bare.git"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, stdout=subprocess.PIPE)
+
+            # Worker A pushes initial snapshot
+            app_a = root / "app_a"
+            (app_a / "data").mkdir(parents=True)
+            db_a = app_a / "data" / "store.db"
+            conn_a = sqlite3.connect(str(db_a))
+            conn_a.execute("CREATE TABLE t (v TEXT)")
+            conn_a.execute("INSERT INTO t VALUES ('v1')")
+            conn_a.commit()
+            conn_a.close()
+            state_a = root / "state_a"
+            state_a.mkdir()
+            subprocess.run(["git", "init", "--quiet"], cwd=str(state_a), check=True)
+            subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=str(state_a), check=True)
+            self.assertTrue(state_sync.publish_squashed_state(app_a, state_a, ["data/store.db"]))
+
+            # Worker B clones state, updates DB to v2, and pushes
+            state_b = root / "state_b"
+            subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "state", str(bare), str(state_b)], check=True)
+            app_b = root / "app_b"
+            (app_b / "data").mkdir(parents=True)
+            db_b = app_b / "data" / "store.db"
+            conn_b = sqlite3.connect(str(db_b))
+            conn_b.execute("CREATE TABLE t (v TEXT)")
+            conn_b.execute("INSERT INTO t VALUES ('v2_newer')")
+            conn_b.commit()
+            conn_b.close()
+            self.assertTrue(state_sync.publish_squashed_state(app_b, state_b, ["data/store.db"]))
+
+            # Stale Worker A modifies its old DB and attempts to push -> MUST BE REJECTED by --force-with-lease
+            conn_a = sqlite3.connect(str(db_a))
+            conn_a.execute("INSERT INTO t VALUES ('v1_stale')")
+            conn_a.commit()
+            conn_a.close()
+            self.assertFalse(state_sync.publish_squashed_state(app_a, state_a, ["data/store.db"]))
+
+            # Verify remote state still holds Worker B's v2_newer data
+            verify_dir = root / "verify"
+            subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", "state", str(bare), str(verify_dir)], check=True)
+            vc = sqlite3.connect(str(verify_dir / "data" / "store.db"))
+            vals = [r[0] for r in vc.execute("SELECT v FROM t").fetchall()]
+            vc.close()
+            self.assertEqual(vals, ["v2_newer"])
+
     def test_no_hardcoded_credentials_in_runner(self) -> None:
         import re
         pat = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b")
