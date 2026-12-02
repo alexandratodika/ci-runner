@@ -72,6 +72,20 @@ class RunnerTests(unittest.TestCase):
             log2 = subprocess.check_output(["git", "rev-list", "--count", "state"], cwd=str(bare), text=True).strip()
             self.assertEqual(log2, "1")
 
+            # Missing optional file in rel_paths must NOT block syncing existing files
+            pushed3 = state_sync.publish_squashed_state(
+                app_dir, state_dir, ["data/store.db", "data/cache.json", "data/missing_optional.json"]
+            )
+            self.assertTrue(pushed3)
+
+            # Corrupted optional JSON file must NOT block syncing valid SQLite DB
+            bad_json = app_dir / "data" / "broken.json"
+            bad_json.write_text("{broken", encoding="utf-8")
+            pushed4 = state_sync.publish_squashed_state(
+                app_dir, state_dir, ["data/store.db", "data/broken.json"]
+            )
+            self.assertTrue(pushed4)
+
     def test_no_hardcoded_credentials_in_runner(self) -> None:
         import re
         pat = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b")
