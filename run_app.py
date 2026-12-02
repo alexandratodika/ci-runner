@@ -31,7 +31,11 @@ def main() -> int:
         env=child_env,
     )
 
+    shutting_down = False
+
     def _forward_shutdown(signum: int, _frame: Any) -> None:
+        nonlocal shutting_down
+        shutting_down = True
         if proc.poll() is not None:
             return
         try:
@@ -47,7 +51,21 @@ def main() -> int:
         signal.signal(signal.SIGTERM, _forward_shutdown)
 
     try:
-        return proc.wait()
+        while True:
+            try:
+                return proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                if shutting_down:
+                    break
+        try:
+            return proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                return proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return proc.wait()
     except KeyboardInterrupt:
         _forward_shutdown(signal.SIGINT, None)
         try:

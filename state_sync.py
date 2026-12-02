@@ -124,12 +124,19 @@ def publish_squashed_state(app_dir: Path, state_dir: Path, rel_paths: List[str])
         if prev_tree.returncode == 0 and prev_tree.stdout.strip() == tree_sha:
             return True
 
+        prev_commit = _run_git(["rev-parse", "--verify", "refs/heads/state"], state_dir)
+        expected_sha = prev_commit.stdout.strip() if prev_commit.returncode == 0 else ""
+
         c_res = _run_git(["commit-tree", tree_sha, "-m", "chore: snapshot state [skip ci]"], state_dir)
         commit_sha = c_res.stdout.strip()
         if c_res.returncode != 0 or not commit_sha:
             return False
-        p_res = _run_git(["push", "--quiet", "--force", "origin", f"{commit_sha}:refs/heads/state"], state_dir)
+
+        # Compare-and-swap push prevents a stale/dying worker from clobbering newer state pushed by another worker.
+        lease_arg = f"--force-with-lease=refs/heads/state:{expected_sha}"
+        p_res = _run_git(["push", "--quiet", lease_arg, "origin", f"{commit_sha}:refs/heads/state"], state_dir)
         if p_res.returncode != 0:
+            print("State sync rejected (remote state moved ahead or push failed)", file=sys.stderr)
             return False
         _run_git(["update-ref", "refs/heads/state", commit_sha], state_dir)
         return True
