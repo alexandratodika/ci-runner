@@ -55,9 +55,9 @@ def snapshot_file(src: Path, dst: Path) -> bool:
         return True
 
     if suffix == ".json":
-        with open(src, "r", encoding="utf-8") as f:
-            json.load(f)
-        shutil.copy2(src, tmp)
+        raw = src.read_bytes()
+        json.loads(raw.decode("utf-8"))
+        tmp.write_bytes(raw)
         os.replace(tmp, dst)
         return True
 
@@ -93,29 +93,46 @@ def publish_squashed_state(app_dir: Path, state_dir: Path, rel_paths: List[str])
     lock_file = state_dir / ".state_sync.lock"
     with sync_lock(lock_file):
         staged = 0
+        existing_paths: List[str] = []
         for rel in rel_paths:
             src = app_dir / rel
             dst = state_dir / rel
-            if snapshot_file(src, dst):
-                staged += 1
-        if staged == 0:
+            is_db = src.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+            try:
+                if snapshot_file(src, dst):
+                    staged += 1
+            except Exception as exc:
+                if is_db:
+                    raise
+                print(f"Skipping invalid optional artifact {rel}: {exc}", file=sys.stderr)
+            if dst.is_file():
+                existing_paths.append(rel)
+        if staged == 0 or not existing_paths:
             return False
 
         _run_git(["config", "user.name", "ci-sync"], state_dir)
         _run_git(["config", "user.email", "ci-sync@users.noreply.github.com"], state_dir)
-        add_res = _run_git(["add", "--force", "--", *rel_paths], state_dir)
+        add_res = _run_git(["add", "--force", "--", *existing_paths], state_dir)
         if add_res.returncode != 0:
             return False
         tree_res = _run_git(["write-tree"], state_dir)
         tree_sha = tree_res.stdout.strip()
         if tree_res.returncode != 0 or not tree_sha:
             return False
+
+        prev_tree = _run_git(["rev-parse", "--verify", "refs/heads/state^{tree}"], state_dir)
+        if prev_tree.returncode == 0 and prev_tree.stdout.strip() == tree_sha:
+            return True
+
         c_res = _run_git(["commit-tree", tree_sha, "-m", "chore: snapshot state [skip ci]"], state_dir)
         commit_sha = c_res.stdout.strip()
         if c_res.returncode != 0 or not commit_sha:
             return False
         p_res = _run_git(["push", "--quiet", "--force", "origin", f"{commit_sha}:refs/heads/state"], state_dir)
-        return p_res.returncode == 0
+        if p_res.returncode != 0:
+            return False
+        _run_git(["update-ref", "refs/heads/state", commit_sha], state_dir)
+        return True
 
 
 def main() -> int:
