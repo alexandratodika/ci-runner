@@ -1,4 +1,4 @@
-"""Unit tests for anonymous runner bootstrap, manifest, env parsing, and squashed state sync."""
+"""Unit tests for task runner bootstrap, manifest, env parsing, and state snapshot sync."""
 
 import json
 import sqlite3
@@ -66,17 +66,18 @@ class RunnerTests(unittest.TestCase):
             log = subprocess.check_output(["git", "rev-list", "--count", "state"], cwd=str(bare), text=True).strip()
             self.assertEqual(log, "1")
 
+            # Second snapshot must stay squashed to 1 commit
             pushed2 = state_sync.publish_squashed_state(app_dir, state_dir, ["data/store.db", "data/cache.json"])
             self.assertTrue(pushed2)
             log2 = subprocess.check_output(["git", "rev-list", "--count", "state"], cwd=str(bare), text=True).strip()
             self.assertEqual(log2, "1")
 
-    def test_no_application_identifiers_in_public_runner(self) -> None:
-        forbidden = ("telegram", "canboso", "roboticvn", "thomap", "cake", "shop_data", "airenhat")
+    def test_no_hardcoded_credentials_in_runner(self) -> None:
+        import re
+        pat = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b")
         for f in [ROOT / "bootstrap.py", ROOT / "state_sync.py", ROOT / "run_app.py", ROOT / ".github" / "workflows" / "worker.yml"]:
-            txt = f.read_text(encoding="utf-8").lower()
-            for word in forbidden:
-                self.assertNotIn(word, txt, f"Found {word!r} in public runner file {f.name}")
+            txt = f.read_text(encoding="utf-8")
+            self.assertIsNone(pat.search(txt), f"Unexpected token pattern in {f.name}")
 
 
 if __name__ == "__main__":
