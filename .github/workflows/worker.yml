@@ -63,7 +63,8 @@ jobs:
           APP_PID=$!
 
           sleep 19505 || true
-          kill -INT "$APP_PID" "$SYNC_PID" 2>/dev/null || true
+          pkill -INT -f "run_app.py" 2>/dev/null || true
+          kill -TERM "$APP_PID" "$SYNC_PID" 2>/dev/null || true
           wait "$APP_PID" 2>/dev/null || true
           python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR"
 
@@ -78,5 +79,5 @@ jobs:
         if: always()
         run: |
           pkill -INT -f "run_app.py" 2>/dev/null || true
-          sleep 2
+          sleep 4
           python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
