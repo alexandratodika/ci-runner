@@ -39,7 +39,7 @@ def snapshot_file(src: Path, dst: Path) -> bool:
         tmp.unlink()
 
     suffix = src.suffix.lower()
-    if suffix in (".db", ".sqlite", ".session"):
+    if suffix in (".db", ".sqlite", ".sqlite3"):
         src_conn = sqlite3.connect(str(src), timeout=15.0)
         dst_conn = sqlite3.connect(str(tmp), timeout=15.0)
         try:
@@ -69,10 +69,10 @@ def snapshot_file(src: Path, dst: Path) -> bool:
 def _git_identity_env() -> dict:
     env = dict(os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_AUTHOR_NAME"] = "sync-bot"
-    env["GIT_AUTHOR_EMAIL"] = "sync-bot@users.noreply.github.com"
-    env["GIT_COMMITTER_NAME"] = "sync-bot"
-    env["GIT_COMMITTER_EMAIL"] = "sync-bot@users.noreply.github.com"
+    env["GIT_AUTHOR_NAME"] = "ci-sync"
+    env["GIT_AUTHOR_EMAIL"] = "ci-sync@users.noreply.github.com"
+    env["GIT_COMMITTER_NAME"] = "ci-sync"
+    env["GIT_COMMITTER_EMAIL"] = "ci-sync@users.noreply.github.com"
     return env
 
 
@@ -101,8 +101,8 @@ def publish_squashed_state(app_dir: Path, state_dir: Path, rel_paths: List[str])
         if staged == 0:
             return False
 
-        _run_git(["config", "user.name", "sync-bot"], state_dir)
-        _run_git(["config", "user.email", "sync-bot@users.noreply.github.com"], state_dir)
+        _run_git(["config", "user.name", "ci-sync"], state_dir)
+        _run_git(["config", "user.email", "ci-sync@users.noreply.github.com"], state_dir)
         add_res = _run_git(["add", "--force", "--", *rel_paths], state_dir)
         if add_res.returncode != 0:
             return False
