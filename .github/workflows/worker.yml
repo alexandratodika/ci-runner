@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '*/30 * * * *'
+    - cron: '0 * * * *'
 
 concurrency:
   group: worker-single-instance
@@ -19,9 +19,16 @@ jobs:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
+      - name: Restore pip cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-worker-pip-v1
+          restore-keys: |
+            ${{ runner.os }}-worker-pip-
       - name: Verify helpers
         run: python -m unittest discover -s tests -v
       - name: Run background worker
@@ -39,6 +46,8 @@ jobs:
           APP_DIR="$RUNNER_TEMP/app_work"
           STATE_DIR="$RUNNER_TEMP/app_state"
           LOG_FILE="$RUNNER_TEMP/worker.log"
+          STOP_FLAG="$RUNNER_TEMP/stop_worker"
+          rm -f "$STOP_FLAG"
           python "$GITHUB_WORKSPACE/bootstrap.py" "$APP_DIR" "$STATE_DIR"
 
           if [ -f "$APP_DIR/requirements.txt" ]; then
@@ -46,26 +55,47 @@ jobs:
           fi
 
           (
-            while true; do
-              sleep 180
+            while [ ! -f "$STOP_FLAG" ]; do
+              sleep 180 &
+              wait $! 2>/dev/null || true
+              [ -f "$STOP_FLAG" ] && break
               python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR" >/dev/null 2>&1 || true
+              if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 5242880 ]; then
+                tail -c 524288 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv "${LOG_FILE}.tmp" "$LOG_FILE"
+              fi
             done
           ) &
           SYNC_PID=$!
 
           (
             END_TS=$(( $(date +%s) + 19500 ))
-            while [ "$(date +%s)" -lt "$END_TS" ]; do
+            while [ ! -f "$STOP_FLAG" ] && [ "$(date +%s)" -lt "$END_TS" ]; do
               python "$GITHUB_WORKSPACE/run_app.py" "$APP_DIR" >> "$LOG_FILE" 2>&1 || true
+              [ -f "$STOP_FLAG" ] && break
               sleep 3
             done
           ) &
           APP_PID=$!
 
-          sleep 19505 || true
-          pkill -INT -f "run_app.py" 2>/dev/null || true
-          kill -TERM "$APP_PID" "$SYNC_PID" 2>/dev/null || true
-          wait "$APP_PID" 2>/dev/null || true
+          _graceful_stop() {
+            touch "$STOP_FLAG"
+            pkill -INT -f "run_app.py" 2>/dev/null || true
+            kill -TERM "$SYNC_PID" 2>/dev/null || true
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              kill -0 "$APP_PID" 2>/dev/null || break
+              sleep 1
+            done
+            kill -TERM "$APP_PID" 2>/dev/null || true
+            wait "$APP_PID" 2>/dev/null || true
+            wait "$SYNC_PID" 2>/dev/null || true
+          }
+          trap _graceful_stop INT TERM
+
+          sleep 19505 &
+          SLEEP_PID=$!
+          wait "$SLEEP_PID" 2>/dev/null || true
+          _graceful_stop
+
           python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR"
 
           if [ -n "${RUNTIME_PAT:-}" ]; then
@@ -78,6 +108,12 @@ jobs:
       - name: Persist state on exit
         if: always()
         run: |
+          touch "$RUNNER_TEMP/stop_worker"
           pkill -INT -f "run_app.py" 2>/dev/null || true
-          sleep 4
-          python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
+          for _ in 1 2 3 4 5 6 7 8; do
+            pgrep -f "run_app.py" >/dev/null 2>&1 || break
+            sleep 1
+          done
+          if [ -d "$RUNNER_TEMP/app_state/.git" ]; then
+            python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
+          fi
