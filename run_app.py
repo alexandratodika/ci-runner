@@ -1,10 +1,11 @@
-"""Entrypoint launcher that injects APP_CONFIG_ENV into child process memory and runs manifest entrypoint."""
+"""Entrypoint launcher that injects APP_CONFIG_ENV into child process memory and forwards shutdown signals."""
 
-import json
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from bootstrap import load_manifest, parse_env_blob
 
@@ -29,7 +30,31 @@ def main() -> int:
         cwd=str(app_dir),
         env=child_env,
     )
-    return proc.wait()
+
+    def _forward_shutdown(signum: int, _frame: Any) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            proc.send_signal(signal.SIGINT)
+        except Exception:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    signal.signal(signal.SIGINT, _forward_shutdown)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _forward_shutdown)
+
+    try:
+        return proc.wait()
+    except KeyboardInterrupt:
+        _forward_shutdown(signal.SIGINT, None)
+        try:
+            return proc.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            return proc.wait()
 
 
 if __name__ == "__main__":
