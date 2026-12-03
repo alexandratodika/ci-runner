@@ -2,10 +2,20 @@ name: Worker
 
 on:
   workflow_dispatch:
+    inputs:
+      shift_seconds:
+        description: 'Optional shift duration override in seconds (45-19500; blank = 19500)'
+        required: false
+        default: ''
+        type: string
   push:
     branches: [main]
   schedule:
-    - cron: '0 * * * *'
+    - cron: '23 * * * *'
+
+permissions:
+  contents: read
+  actions: write
 
 concurrency:
   group: worker-single-instance
@@ -15,15 +25,13 @@ jobs:
   worker:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       - name: Restore pip cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-worker-pip-v1
@@ -37,6 +45,7 @@ jobs:
           RUNTIME_REPO: ${{ secrets.RUNTIME_REPO }}
           APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
           EXTRA_CONFIG_ENV: ${{ secrets.EXTRA_CONFIG_ENV }}
+          SHIFT_SECONDS_INPUT: ${{ github.event.inputs.shift_seconds }}
         run: |
           set +x
           if [ -z "${RUNTIME_PAT:-}" ] || [ -z "${RUNTIME_REPO:-}" ]; then
@@ -47,7 +56,17 @@ jobs:
           STATE_DIR="$RUNNER_TEMP/app_state"
           LOG_FILE="$RUNNER_TEMP/worker.log"
           STOP_FLAG="$RUNNER_TEMP/stop_worker"
-          rm -f "$STOP_FLAG"
+          HANDOVER_FLAG="$RUNNER_TEMP/handover_armed"
+          rm -f "$STOP_FLAG" "$HANDOVER_FLAG"
+
+          SHIFT_SECS=19500
+          if [[ "${SHIFT_SECONDS_INPUT:-}" =~ ^[0-9]+$ ]]; then
+            if [ "$SHIFT_SECONDS_INPUT" -ge 45 ] && [ "$SHIFT_SECONDS_INPUT" -le 19500 ]; then
+              SHIFT_SECS="$SHIFT_SECONDS_INPUT"
+            fi
+          fi
+          echo "Starting worker shift (${SHIFT_SECS}s)"
+
           python "$GITHUB_WORKSPACE/bootstrap.py" "$APP_DIR" "$STATE_DIR"
 
           if [ -f "$APP_DIR/requirements.txt" ]; then
@@ -55,9 +74,12 @@ jobs:
           fi
 
           (
+            SL_PID=""
+            trap 'kill "$SL_PID" 2>/dev/null || true; exit 0' INT TERM
             while [ ! -f "$STOP_FLAG" ]; do
               sleep 180 &
-              wait $! 2>/dev/null || true
+              SL_PID=$!
+              wait "$SL_PID" 2>/dev/null || true
               [ -f "$STOP_FLAG" ] && break
               python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR" >/dev/null 2>&1 || true
               if [ -f "$LOG_FILE" ] && [ "$(wc -c < "$LOG_FILE")" -gt 5242880 ]; then
@@ -68,17 +90,46 @@ jobs:
           SYNC_PID=$!
 
           (
-            END_TS=$(( $(date +%s) + 19500 ))
+            END_TS=$(( $(date +%s) + SHIFT_SECS ))
+            CRASH_COUNT=0
             while [ ! -f "$STOP_FLAG" ] && [ "$(date +%s)" -lt "$END_TS" ]; do
-              python "$GITHUB_WORKSPACE/run_app.py" "$APP_DIR" >> "$LOG_FILE" 2>&1 || true
+              START_RUN_TS=$(date +%s)
+              set +e
+              python "$GITHUB_WORKSPACE/run_app.py" "$APP_DIR" >> "$LOG_FILE" 2>&1
+              RC=$?
+              set -e
               [ -f "$STOP_FLAG" ] && break
-              sleep 3
+              RUN_ELAPSED=$(( $(date +%s) - START_RUN_TS ))
+              if [ "$RUN_ELAPSED" -ge 30 ]; then
+                CRASH_COUNT=0
+              else
+                CRASH_COUNT=$(( CRASH_COUNT + 1 ))
+              fi
+              echo "Worker process exited (code=${RC}, uptime=${RUN_ELAPSED}s, rapid_restarts=${CRASH_COUNT})"
+              BACKOFF=$(( CRASH_COUNT * 3 ))
+              [ "$BACKOFF" -lt 3 ] && BACKOFF=3
+              [ "$BACKOFF" -gt 30 ] && BACKOFF=30
+              sleep "$BACKOFF"
             done
           ) &
           APP_PID=$!
 
+          # Arm handover only after worker stays up cleanly (prevents rapid-fire loops on broken bootstrap)
+          (
+            ARM_SLEEP=""
+            trap 'kill "$ARM_SLEEP" 2>/dev/null || true; exit 0' INT TERM
+            sleep 20 &
+            ARM_SLEEP=$!
+            wait "$ARM_SLEEP" 2>/dev/null || true
+            if [ ! -f "$STOP_FLAG" ] && kill -0 "$APP_PID" 2>/dev/null; then
+              touch "$HANDOVER_FLAG"
+            fi
+          ) &
+          ARM_PID=$!
+
           _graceful_stop() {
             touch "$STOP_FLAG"
+            kill -TERM "$ARM_PID" 2>/dev/null || true
             pkill -INT -f "run_app.py" 2>/dev/null || true
             kill -TERM "$SYNC_PID" 2>/dev/null || true
             for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
@@ -88,23 +139,15 @@ jobs:
             kill -TERM "$APP_PID" 2>/dev/null || true
             wait "$APP_PID" 2>/dev/null || true
             wait "$SYNC_PID" 2>/dev/null || true
+            wait "$ARM_PID" 2>/dev/null || true
           }
           trap _graceful_stop INT TERM
 
-          sleep 19505 &
+          WAIT_SECS=$(( SHIFT_SECS + 5 ))
+          sleep "$WAIT_SECS" &
           SLEEP_PID=$!
           wait "$SLEEP_PID" 2>/dev/null || true
           _graceful_stop
-
-          python "$GITHUB_WORKSPACE/state_sync.py" "$APP_DIR" "$STATE_DIR"
-
-          if [ -n "${RUNTIME_PAT:-}" ]; then
-            curl -sS -X POST \
-              -H "Authorization: token ${RUNTIME_PAT}" \
-              -H "Accept: application/vnd.github.v3+json" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/worker.yml/dispatches" \
-              -d '{"ref":"main"}' >/dev/null || true
-          fi
       - name: Persist state on exit
         if: always()
         run: |
@@ -117,3 +160,17 @@ jobs:
           if [ -d "$RUNNER_TEMP/app_state/.git" ]; then
             python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
           fi
+      - name: Dispatch next shift
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FALLBACK_PAT: ${{ secrets.RUNTIME_PAT }}
+          TARGET_REPO: ${{ github.repository }}
+          WORKFLOW_FILE: worker.yml
+          TARGET_REF: main
+        run: |
+          if [ ! -f "$RUNNER_TEMP/handover_armed" ]; then
+            echo "Handover not armed (bootstrap skipped or exited early); skipping auto-dispatch."
+            exit 0
+          fi
+          python "$GITHUB_WORKSPACE/dispatch_next.py"
