@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import bootstrap
+import dispatch_next
 import state_sync
 
 
@@ -135,10 +136,76 @@ class RunnerTests(unittest.TestCase):
             vc.close()
             self.assertEqual(vals, ["v2_newer"])
 
+    def test_dispatch_prefers_github_token_and_retries_transient_errors(self) -> None:
+        calls = []
+
+        def fake_req(repo: str, wf: str, ref: str, tok: str):
+            calls.append((repo, wf, ref, tok))
+            if len(calls) == 1:
+                return 503, "http_503"
+            return 204, "ok"
+
+        ok, label, status = dispatch_next.dispatch_next_shift(
+            "owner/runner",
+            "worker.yml",
+            "main",
+            [("GITHUB_TOKEN", "ghs_tok"), ("FALLBACK_PAT", "ghp_pat")],
+            retries=3,
+            sleep_fn=lambda _: None,
+            request_fn=fake_req,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(label, "GITHUB_TOKEN")
+        self.assertEqual(status, 204)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][3], "ghs_tok")
+
+    def test_dispatch_falls_back_immediately_on_403_and_rejects_bad_inputs(self) -> None:
+        calls = []
+
+        def fake_req(repo: str, wf: str, ref: str, tok: str):
+            calls.append(tok)
+            if tok == "primary_tok":
+                return 403, "http_403"
+            return 204, "ok"
+
+        ok, label, status = dispatch_next.dispatch_next_shift(
+            "owner/runner",
+            "worker.yml",
+            "main",
+            [("GITHUB_TOKEN", "primary_tok"), ("FALLBACK_PAT", "backup_tok")],
+            retries=3,
+            sleep_fn=lambda _: None,
+            request_fn=fake_req,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(label, "FALLBACK_PAT")
+        self.assertEqual(status, 204)
+        # Must NOT waste retries on 403 before trying fallback
+        self.assertEqual(calls, ["primary_tok", "backup_tok"])
+
+        with self.assertRaises(ValueError):
+            dispatch_next.dispatch_next_shift("owner/runner", "../bad.yml", "main", [("GITHUB_TOKEN", "t")])
+
+    def test_worker_workflow_handover_config(self) -> None:
+        wf = (ROOT / ".github" / "workflows" / "worker.yml").read_text(encoding="utf-8")
+        self.assertIn("actions: write", wf)
+        self.assertIn("cancel-in-progress: false", wf)
+        self.assertIn("secrets.GITHUB_TOKEN", wf)
+        self.assertIn("dispatch_next.py", wf)
+        self.assertNotIn("cron: '0 * * * *'", wf)
+
     def test_no_hardcoded_credentials_in_runner(self) -> None:
         import re
         pat = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b")
-        for f in [ROOT / "bootstrap.py", ROOT / "state_sync.py", ROOT / "run_app.py", ROOT / ".github" / "workflows" / "worker.yml"]:
+        for f in [
+            ROOT / "bootstrap.py",
+            ROOT / "state_sync.py",
+            ROOT / "run_app.py",
+            ROOT / "dispatch_next.py",
+            ROOT / ".github" / "workflows" / "worker.yml",
+            ROOT / ".github" / "workflows" / "ci.yml",
+        ]:
             txt = f.read_text(encoding="utf-8")
             self.assertIsNone(pat.search(txt), f"Unexpected token pattern in {f.name}")
 
