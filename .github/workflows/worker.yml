@@ -45,6 +45,7 @@ jobs:
           RUNTIME_REPO: ${{ secrets.RUNTIME_REPO }}
           APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
           EXTRA_CONFIG_ENV: ${{ secrets.EXTRA_CONFIG_ENV }}
+          SECONDARY_CONFIG_ENV: ${{ secrets.SECONDARY_CONFIG_ENV }}
           SHIFT_SECONDS_INPUT: ${{ github.event.inputs.shift_seconds }}
         run: |
           set +x
