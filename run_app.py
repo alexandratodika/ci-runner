@@ -24,6 +24,7 @@ def main() -> int:
     # Inject multiline secrets strictly in-memory without writing .env to disk
     child_env.update(parse_env_blob(os.getenv("APP_CONFIG_ENV", "")))
     child_env.update(parse_env_blob(os.getenv("EXTRA_CONFIG_ENV", "")))
+    child_env.update(parse_env_blob(os.getenv("SECONDARY_CONFIG_ENV", "")))
 
     proc = subprocess.Popen(
         [sys.executable, "-X", "utf8", entry],
