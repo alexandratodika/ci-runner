@@ -248,6 +248,34 @@ class RunnerTests(unittest.TestCase):
                 with patch.object(sys, "argv", ["state_sync.py", str(app_dir), str(state_dir), "data/store.db"]):
                     self.assertEqual(state_sync.main(), 0)
 
+    def test_resolve_state_files_includes_custom_db_env_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp) / "app"
+            app_dir.mkdir()
+            manifest = {
+                "state_files": ["data/store.db", "data/store_bot2.db"],
+                "state_env_keys": ["DB_PATH", "BOT2_DB_PATH"],
+            }
+            eff_env = bootstrap.load_merged_env({
+                "APP_CONFIG_ENV": "DB_PATH=custom_dir/main_alt.db\n",
+                "SECONDARY_CONFIG_ENV": f"BOT2_DB_PATH={(app_dir / 'data' / 'sec_alt.db')}\n",
+            })
+            files = bootstrap.resolve_state_files(app_dir, manifest, env=eff_env)
+            self.assertIn("data/store.db", files)
+            self.assertIn("custom_dir/main_alt.db", files)
+            self.assertIn("data/sec_alt.db", files)
+
+            # Path outside app_dir must be skipped safely without crashing
+            outside_env = bootstrap.load_merged_env({"APP_CONFIG_ENV": "DB_PATH=/tmp/outside_only.db\n"})
+            files_out = bootstrap.resolve_state_files(app_dir, manifest, env=outside_env)
+            self.assertNotIn("outside_only.db", " ".join(files_out))
+
+            # Persist state on exit step receives config env secrets so custom paths sync on exit
+            wf = (ROOT / ".github" / "workflows" / "worker.yml").read_text(encoding="utf-8")
+            persist_sec = wf.split("Persist state on exit", 1)[1].split("Dispatch next shift", 1)[0]
+            self.assertIn("APP_CONFIG_ENV", persist_sec)
+            self.assertIn("SECONDARY_CONFIG_ENV", persist_sec)
+
     def test_no_hardcoded_credentials_in_runner(self) -> None:
         import re
         pat = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_-]{12,}\b|\bgithub_pat_[A-Za-z0-9_]{16,}\b")
