@@ -153,6 +153,9 @@ def publish_squashed_state(app_dir: Path, state_dir: Path, rel_paths: List[str])
         return True
 
 
+from bootstrap import load_manifest, resolve_state_files
+
+
 def main() -> int:
     if len(sys.argv) < 3:
         print("Usage: state_sync.py <app_dir> <state_dir> [rel_path...]")
@@ -161,9 +164,8 @@ def main() -> int:
     state_dir = Path(sys.argv[2]).resolve()
     rel_paths = sys.argv[3:]
     if not rel_paths:
-        mf = app_dir / "runtime_manifest.json"
-        if mf.is_file():
-            rel_paths = [str(x) for x in json.loads(mf.read_text(encoding="utf-8")).get("state_files", [])]
+        manifest = load_manifest(app_dir)
+        rel_paths = resolve_state_files(app_dir, manifest)
     ok = publish_squashed_state(app_dir, state_dir, rel_paths)
     print(f"State sync completed (pushed={ok})")
     return 0 if ok else 1

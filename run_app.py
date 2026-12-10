@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from bootstrap import load_manifest, parse_env_blob
+from bootstrap import load_manifest, load_merged_env
 
 
 def main() -> int:
@@ -18,15 +18,10 @@ def main() -> int:
     manifest = load_manifest(app_dir)
     entry = str(manifest.get("entrypoint") or "main.py")
 
-    child_env = dict(os.environ)
+    # Inject multiline secrets strictly in-memory without writing .env to disk
+    child_env = load_merged_env()
     child_env["PYTHONUTF8"] = "1"
     child_env["PYTHONUNBUFFERED"] = "1"
-    # Inject multiline secrets strictly in-memory without writing .env to disk
-    child_env.update(parse_env_blob(os.getenv("AUX2_CONFIG_ENV", "")))
-    child_env.update(parse_env_blob(os.getenv("APP_CONFIG_ENV", "")))
-    child_env.update(parse_env_blob(os.getenv("EXTRA_CONFIG_ENV", "")))
-    child_env.update(parse_env_blob(os.getenv("SECONDARY_CONFIG_ENV", "")))
-    child_env.update(parse_env_blob(os.getenv("AUX_CONFIG_ENV", "")))
 
     proc = subprocess.Popen(
         [sys.executable, "-X", "utf8", entry],

@@ -7,9 +7,64 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_CONFIG_ENV_BLOBS = (
+    "AUX2_CONFIG_ENV",
+    "APP_CONFIG_ENV",
+    "EXTRA_CONFIG_ENV",
+    "SECONDARY_CONFIG_ENV",
+    "AUX_CONFIG_ENV",
+)
+
+
+def load_merged_env(base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build effective runtime env map by overlaying in-memory config blobs in canonical order."""
+    eff = dict(os.environ if base_env is None else base_env)
+    for blob_key in _CONFIG_ENV_BLOBS:
+        raw = eff.get(blob_key, "")
+        if raw:
+            eff.update(parse_env_blob(raw))
+    return eff
+
+
+def resolve_state_files(
+    app_dir: Path,
+    manifest: Dict[str, Any],
+    env: Optional[Dict[str, str]] = None,
+) -> List[str]:
+    """Combine manifest state_files with any active path overrides named in manifest['state_env_keys']."""
+    app_root = app_dir.resolve()
+    eff_env = load_merged_env() if env is None else env
+    resolved: List[str] = []
+    seen: set = set()
+
+    def _add(rel_posix: str) -> None:
+        clean = rel_posix.strip().lstrip("./")
+        if clean and clean not in seen:
+            seen.add(clean)
+            resolved.append(clean)
+
+    for item in manifest.get("state_files", []) or []:
+        _add(str(item).replace("\\", "/"))
+
+    for key in manifest.get("state_env_keys", []) or []:
+        raw_val = str(eff_env.get(str(key), "") or "").strip()
+        if not raw_val:
+            continue
+        p = Path(raw_val)
+        abs_p = (app_root / p).resolve() if not p.is_absolute() else p.resolve()
+        try:
+            rel = abs_p.relative_to(app_root).as_posix()
+        except ValueError:
+            print(
+                f"Warning: configured path for {key} lies outside app_dir and will not be synced.",
+                file=sys.stderr,
+            )
+            continue
+        _add(rel)
+    return resolved
 
 
 def sanitize_repo(raw: str) -> str:
@@ -66,7 +121,7 @@ def restore_state_branch(repo_slug: str, token: str, app_dir: Path, state_dir: P
     """Fetch squashed `state` branch into `state_dir` and copy existing state files into `app_dir`.
 
     Distinguishes a genuinely absent `state` branch (first run) from network/auth failures so an
-    existing shop can never silently boot with an empty database.
+    existing workload can never silently boot with an empty database.
     """
     slug = sanitize_repo(repo_slug)
     if state_dir.exists():
@@ -119,7 +174,7 @@ def main() -> int:
 
     clone_private_repo(repo_slug, token, app_dir, branch="main")
     manifest = load_manifest(app_dir)
-    state_files = [str(x) for x in manifest.get("state_files", [])]
+    state_files = resolve_state_files(app_dir, manifest)
     restored = restore_state_branch(repo_slug, token, app_dir, state_dir, state_files)
     print(f"Bootstrap ready (restored={restored})")
     return 0
