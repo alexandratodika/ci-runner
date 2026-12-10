@@ -194,6 +194,59 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("secrets.GITHUB_TOKEN", wf)
         self.assertIn("dispatch_next.py", wf)
         self.assertNotIn("cron: '0 * * * *'", wf)
+        # Final state persist must not swallow failures and must block handover if it fails
+        self.assertNotIn('state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true', wf)
+        self.assertIn("persist_ok", wf)
+        self.assertIn("if: ${{ success() }}", wf)
+
+    def test_restore_state_branch_distinguishes_absent_branch_from_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "app"
+            app_dir.mkdir()
+            state_dir = root / "state"
+
+            # 1. ls-remote fails (network/token error) -> MUST raise RuntimeError, not boot empty
+            err_proc = subprocess.CompletedProcess(["git"], 128, "", "fatal: could not read Username")
+            with patch.object(bootstrap, "run_git_quiet", return_value=err_proc):
+                with self.assertRaises(RuntimeError):
+                    bootstrap.restore_state_branch("owner/repo", "tok", app_dir, state_dir, ["data/store.db"])
+
+            # 2. ls-remote succeeds with empty stdout -> genuinely absent branch (first run) -> returns 0
+            calls = []
+
+            def fake_git_absent(args, cwd=None):
+                calls.append(args)
+                return subprocess.CompletedProcess(["git", *args], 0, "", "")
+
+            with patch.object(bootstrap, "run_git_quiet", side_effect=fake_git_absent):
+                restored = bootstrap.restore_state_branch("owner/repo", "tok", app_dir, state_dir, ["data/store.db"])
+            self.assertEqual(restored, 0)
+            self.assertEqual(calls[0][:3], ["ls-remote", "--heads", "https://x-access-token:tok@github.com/owner/repo.git"])
+
+            # 3. ls-remote finds existing `state` branch, but clone fails -> MUST raise RuntimeError
+            def fake_git_clone_fail(args, cwd=None):
+                if args[0] == "ls-remote":
+                    return subprocess.CompletedProcess(["git", *args], 0, "abc123\trefs/heads/state\n", "")
+                return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: early EOF")
+
+            with patch.object(bootstrap, "run_git_quiet", side_effect=fake_git_clone_fail):
+                with self.assertRaises(RuntimeError):
+                    bootstrap.restore_state_branch("owner/repo", "tok", app_dir, state_dir, ["data/store.db"])
+
+    def test_state_sync_main_returns_nonzero_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "app"
+            state_dir = root / "state"
+            app_dir.mkdir()
+            state_dir.mkdir()
+            with patch.object(state_sync, "publish_squashed_state", return_value=False):
+                with patch.object(sys, "argv", ["state_sync.py", str(app_dir), str(state_dir), "data/store.db"]):
+                    self.assertEqual(state_sync.main(), 1)
+            with patch.object(state_sync, "publish_squashed_state", return_value=True):
+                with patch.object(sys, "argv", ["state_sync.py", str(app_dir), str(state_dir), "data/store.db"]):
+                    self.assertEqual(state_sync.main(), 0)
 
     def test_no_hardcoded_credentials_in_runner(self) -> None:
         import re
