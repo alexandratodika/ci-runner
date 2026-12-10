@@ -154,6 +154,7 @@ jobs:
       - name: Persist state on exit
         if: always()
         run: |
+          rm -f "$RUNNER_TEMP/persist_ok"
           touch "$RUNNER_TEMP/stop_worker"
           pkill -INT -f "run_app.py" 2>/dev/null || true
           for _ in 1 2 3 4 5 6 7 8; do
@@ -161,10 +162,11 @@ jobs:
             sleep 1
           done
           if [ -d "$RUNNER_TEMP/app_state/.git" ]; then
-            python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true
+            python "$GITHUB_WORKSPACE/state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state"
+            touch "$RUNNER_TEMP/persist_ok"
           fi
       - name: Dispatch next shift
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FALLBACK_PAT: ${{ secrets.RUNTIME_PAT }}
@@ -175,5 +177,9 @@ jobs:
           if [ ! -f "$RUNNER_TEMP/handover_armed" ]; then
             echo "Handover not armed (bootstrap skipped or exited early); skipping auto-dispatch."
             exit 0
+          fi
+          if [ ! -f "$RUNNER_TEMP/persist_ok" ]; then
+            echo "Final state persistence did not complete cleanly; blocking next shift dispatch."
+            exit 1
           fi
           python "$GITHUB_WORKSPACE/dispatch_next.py"
