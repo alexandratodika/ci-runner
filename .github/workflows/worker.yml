@@ -153,6 +153,12 @@ jobs:
           _graceful_stop
       - name: Persist state on exit
         if: always()
+        env:
+          APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
+          EXTRA_CONFIG_ENV: ${{ secrets.EXTRA_CONFIG_ENV }}
+          SECONDARY_CONFIG_ENV: ${{ secrets.SECONDARY_CONFIG_ENV }}
+          AUX_CONFIG_ENV: ${{ secrets.AUX_CONFIG_ENV }}
+          AUX2_CONFIG_ENV: ${{ secrets.AUX2_CONFIG_ENV }}
         run: |
           rm -f "$RUNNER_TEMP/persist_ok"
           touch "$RUNNER_TEMP/stop_worker"
