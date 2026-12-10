@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, List
@@ -134,8 +135,18 @@ def publish_squashed_state(app_dir: Path, state_dir: Path, rel_paths: List[str])
 
         # Compare-and-swap push prevents a stale/dying worker from clobbering newer state pushed by another worker.
         lease_arg = f"--force-with-lease=refs/heads/state:{expected_sha}"
-        p_res = _run_git(["push", "--quiet", lease_arg, "origin", f"{commit_sha}:refs/heads/state"], state_dir)
-        if p_res.returncode != 0:
+        pushed = False
+        for attempt in range(3):
+            p_res = _run_git(["push", "--quiet", lease_arg, "origin", f"{commit_sha}:refs/heads/state"], state_dir)
+            if p_res.returncode == 0:
+                pushed = True
+                break
+            err_low = (p_res.stderr or "").lower()
+            if "stale info" in err_low or "rejected" in err_low or "non-fast-forward" in err_low:
+                break
+            if attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+        if not pushed:
             print("State sync rejected (remote state moved ahead or push failed)", file=sys.stderr)
             return False
         _run_git(["update-ref", "refs/heads/state", commit_sha], state_dir)
@@ -155,7 +166,7 @@ def main() -> int:
             rel_paths = [str(x) for x in json.loads(mf.read_text(encoding="utf-8")).get("state_files", [])]
     ok = publish_squashed_state(app_dir, state_dir, rel_paths)
     print(f"State sync completed (pushed={ok})")
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

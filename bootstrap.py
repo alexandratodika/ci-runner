@@ -63,17 +63,30 @@ def clone_private_repo(repo_slug: str, token: str, dest: Path, branch: str = "ma
 
 
 def restore_state_branch(repo_slug: str, token: str, app_dir: Path, state_dir: Path, state_files: List[str]) -> int:
-    """Fetch squashed `state` branch into `state_dir` and copy existing state files into `app_dir`."""
+    """Fetch squashed `state` branch into `state_dir` and copy existing state files into `app_dir`.
+
+    Distinguishes a genuinely absent `state` branch (first run) from network/auth failures so an
+    existing shop can never silently boot with an empty database.
+    """
     slug = sanitize_repo(repo_slug)
     if state_dir.exists():
         shutil.rmtree(state_dir)
     url = f"https://x-access-token:{token}@github.com/{slug}.git"
-    res = run_git_quiet(["clone", "--quiet", "--depth", "1", "--branch", "state", url, str(state_dir)])
-    if res.returncode != 0:
+
+    probe = run_git_quiet(["ls-remote", "--heads", url, "state"])
+    if probe.returncode != 0:
+        raise RuntimeError("Failed to query remote state branch")
+
+    if not probe.stdout.strip():
+        # First run: `state` branch does not exist on remote yet; initialize a clean local state repo.
         state_dir.mkdir(parents=True, exist_ok=True)
         run_git_quiet(["init", "--quiet"], cwd=state_dir)
         run_git_quiet(["remote", "add", "origin", url], cwd=state_dir)
         return 0
+
+    res = run_git_quiet(["clone", "--quiet", "--depth", "1", "--branch", "state", url, str(state_dir)])
+    if res.returncode != 0:
+        raise RuntimeError("Failed to clone existing state branch")
 
     copied = 0
     for rel in state_files:
