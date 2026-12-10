@@ -73,7 +73,8 @@ def restore_state_branch(repo_slug: str, token: str, app_dir: Path, state_dir: P
         shutil.rmtree(state_dir)
     url = f"https://x-access-token:{token}@github.com/{slug}.git"
 
-    probe = run_git_quiet(["ls-remote", "--heads", url, "state"])
+    state_dir.parent.mkdir(parents=True, exist_ok=True)
+    probe = run_git_quiet(["ls-remote", "--heads", url, "state"], cwd=state_dir.parent)
     if probe.returncode != 0:
         raise RuntimeError("Failed to query remote state branch")
 
