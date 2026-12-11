@@ -46,6 +46,7 @@ jobs:
           APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
           EXTRA_CONFIG_ENV: ${{ secrets.EXTRA_CONFIG_ENV }}
           SECONDARY_CONFIG_ENV: ${{ secrets.SECONDARY_CONFIG_ENV }}
+          TERTIARY_CONFIG_ENV: ${{ secrets.TERTIARY_CONFIG_ENV }}
           AUX_CONFIG_ENV: ${{ secrets.AUX_CONFIG_ENV }}
           AUX2_CONFIG_ENV: ${{ secrets.AUX2_CONFIG_ENV }}
           SHIFT_SECONDS_INPUT: ${{ github.event.inputs.shift_seconds }}
@@ -118,6 +119,7 @@ jobs:
           APP_CONFIG_ENV: ${{ secrets.APP_CONFIG_ENV }}
           EXTRA_CONFIG_ENV: ${{ secrets.EXTRA_CONFIG_ENV }}
           SECONDARY_CONFIG_ENV: ${{ secrets.SECONDARY_CONFIG_ENV }}
+          TERTIARY_CONFIG_ENV: ${{ secrets.TERTIARY_CONFIG_ENV }}
           AUX_CONFIG_ENV: ${{ secrets.AUX_CONFIG_ENV }}
           AUX2_CONFIG_ENV: ${{ secrets.AUX2_CONFIG_ENV }}
         run: |
