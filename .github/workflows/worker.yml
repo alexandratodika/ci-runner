@@ -92,65 +92,26 @@ jobs:
           ) &
           SYNC_PID=$!
 
-          (
-            END_TS=$(( $(date +%s) + SHIFT_SECS ))
-            CRASH_COUNT=0
-            while [ ! -f "$STOP_FLAG" ] && [ "$(date +%s)" -lt "$END_TS" ]; do
-              START_RUN_TS=$(date +%s)
-              set +e
-              python "$GITHUB_WORKSPACE/run_app.py" "$APP_DIR" >> "$LOG_FILE" 2>&1
-              RC=$?
-              set -e
-              [ -f "$STOP_FLAG" ] && break
-              RUN_ELAPSED=$(( $(date +%s) - START_RUN_TS ))
-              if [ "$RUN_ELAPSED" -ge 30 ]; then
-                CRASH_COUNT=0
-              else
-                CRASH_COUNT=$(( CRASH_COUNT + 1 ))
-              fi
-              echo "Worker process exited (code=${RC}, uptime=${RUN_ELAPSED}s, rapid_restarts=${CRASH_COUNT})"
-              BACKOFF=$(( CRASH_COUNT * 3 ))
-              [ "$BACKOFF" -lt 3 ] && BACKOFF=3
-              [ "$BACKOFF" -gt 30 ] && BACKOFF=30
-              sleep "$BACKOFF"
-            done
-          ) &
-          APP_PID=$!
-
-          # Arm handover only after worker stays up cleanly (prevents rapid-fire loops on broken bootstrap)
-          (
-            ARM_SLEEP=""
-            trap 'kill "$ARM_SLEEP" 2>/dev/null || true; exit 0' INT TERM
-            sleep 20 &
-            ARM_SLEEP=$!
-            wait "$ARM_SLEEP" 2>/dev/null || true
-            if [ ! -f "$STOP_FLAG" ] && kill -0 "$APP_PID" 2>/dev/null; then
-              touch "$HANDOVER_FLAG"
-            fi
-          ) &
-          ARM_PID=$!
+          python "$GITHUB_WORKSPACE/supervisor.py" "$APP_DIR" "$SHIFT_SECS" "$LOG_FILE" "$STOP_FLAG" "$HANDOVER_FLAG" &
+          SUP_PID=$!
 
           _graceful_stop() {
             touch "$STOP_FLAG"
-            kill -TERM "$ARM_PID" 2>/dev/null || true
-            pkill -INT -f "run_app.py" 2>/dev/null || true
+            kill -TERM "$SUP_PID" 2>/dev/null || true
             kill -TERM "$SYNC_PID" 2>/dev/null || true
-            for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-              kill -0 "$APP_PID" 2>/dev/null || break
-              sleep 1
-            done
-            kill -TERM "$APP_PID" 2>/dev/null || true
-            wait "$APP_PID" 2>/dev/null || true
+            wait "$SUP_PID" 2>/dev/null || true
             wait "$SYNC_PID" 2>/dev/null || true
-            wait "$ARM_PID" 2>/dev/null || true
           }
           trap _graceful_stop INT TERM
 
-          WAIT_SECS=$(( SHIFT_SECS + 5 ))
-          sleep "$WAIT_SECS" &
-          SLEEP_PID=$!
-          wait "$SLEEP_PID" 2>/dev/null || true
-          _graceful_stop
+          set +e
+          wait "$SUP_PID"
+          SUP_RC=$?
+          set -e
+          touch "$STOP_FLAG"
+          kill -TERM "$SYNC_PID" 2>/dev/null || true
+          wait "$SYNC_PID" 2>/dev/null || true
+          exit "$SUP_RC"
       - name: Persist state on exit
         if: always()
         env:

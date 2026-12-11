@@ -15,6 +15,6 @@ jobs:
         with:
           python-version: '3.11'
       - name: Syntax check
-        run: python -m py_compile bootstrap.py state_sync.py run_app.py dispatch_next.py tests/test_runner.py
+        run: python -m py_compile bootstrap.py state_sync.py run_app.py supervisor.py dispatch_next.py tests/test_runner.py
       - name: Run tests
         run: python -m unittest discover -s tests -v
