@@ -16,6 +16,7 @@ if str(ROOT) not in sys.path:
 import bootstrap
 import dispatch_next
 import state_sync
+import supervisor
 
 
 class RunnerTests(unittest.TestCase):
@@ -193,11 +194,99 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: false", wf)
         self.assertIn("secrets.GITHUB_TOKEN", wf)
         self.assertIn("dispatch_next.py", wf)
+        self.assertIn("supervisor.py", wf)
+        self.assertNotIn('kill -0 "$APP_PID"', wf)
         self.assertNotIn("cron: '0 * * * *'", wf)
         # Final state persist must not swallow failures and must block handover if it fails
         self.assertNotIn('state_sync.py" "$RUNNER_TEMP/app_work" "$RUNNER_TEMP/app_state" || true', wf)
         self.assertIn("persist_ok", wf)
         self.assertIn("if: ${{ success() }}", wf)
+
+    def test_supervisor_blocks_handover_on_crash_loop_and_arms_when_healthy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_file = root / "worker.log"
+            stop_flag = root / "stop_worker"
+            handover_flag = root / "handover_armed"
+
+            # 1. App that immediately crashes on every launch -> MUST abort, exit 1, and NEVER arm handover
+            crash_script = root / "always_crash.py"
+            crash_script.write_text("import sys\nprint('boot fail', flush=True)\nsys.exit(1)\n", encoding="utf-8")
+            rc_crash = supervisor.supervise_loop(
+                [sys.executable, str(crash_script)],
+                shift_seconds=10.0,
+                log_file=log_file,
+                stop_flag=stop_flag,
+                handover_flag=handover_flag,
+                healthy_uptime=0.35,
+                stable_reset_uptime=0.6,
+                max_rapid_crashes=3,
+                backoff_base=0.05,
+                backoff_max=0.1,
+                poll_interval=0.05,
+            )
+            self.assertEqual(rc_crash, 1)
+            self.assertFalse(handover_flag.exists())
+
+            # 2. App that crashes once fast, then stays up past healthy_uptime -> MUST arm handover & exit 0
+            count_file = root / "run_count.txt"
+            flaky_ok = root / "flaky_then_ok.py"
+            flaky_ok.write_text(
+                "import pathlib, sys, time\n"
+                f"p = pathlib.Path({str(count_file)!r})\n"
+                "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+                "p.write_text(str(n))\n"
+                "if n == 1:\n"
+                "    sys.exit(1)\n"
+                "time.sleep(5)\n",
+                encoding="utf-8",
+            )
+            rc_ok = supervisor.supervise_loop(
+                [sys.executable, str(flaky_ok)],
+                shift_seconds=1.1,
+                log_file=log_file,
+                stop_flag=stop_flag,
+                handover_flag=handover_flag,
+                healthy_uptime=0.35,
+                stable_reset_uptime=0.6,
+                max_rapid_crashes=3,
+                backoff_base=0.05,
+                backoff_max=0.1,
+                poll_interval=0.05,
+                shutdown_grace=2.0,
+            )
+            self.assertEqual(rc_ok, 0)
+            self.assertTrue(handover_flag.exists())
+
+            # 3. App that runs healthy first (arming handover) then enters a fatal rapid crash loop -> MUST disarm handover & exit 1
+            count_file2 = root / "run_count2.txt"
+            ok_then_crash = root / "ok_then_crash.py"
+            ok_then_crash.write_text(
+                "import pathlib, sys, time\n"
+                f"p = pathlib.Path({str(count_file2)!r})\n"
+                "n = int(p.read_text()) + 1 if p.exists() else 1\n"
+                "p.write_text(str(n))\n"
+                "if n == 1:\n"
+                "    time.sleep(0.55)\n"
+                "    sys.exit(1)\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            rc_late_crash = supervisor.supervise_loop(
+                [sys.executable, str(ok_then_crash)],
+                shift_seconds=10.0,
+                log_file=log_file,
+                stop_flag=stop_flag,
+                handover_flag=handover_flag,
+                healthy_uptime=0.3,
+                stable_reset_uptime=0.5,
+                max_rapid_crashes=3,
+                backoff_base=0.05,
+                backoff_max=0.1,
+                poll_interval=0.05,
+            )
+            self.assertEqual(rc_late_crash, 1)
+            self.assertFalse(handover_flag.exists())
 
     def test_restore_state_branch_distinguishes_absent_branch_from_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -283,6 +372,7 @@ class RunnerTests(unittest.TestCase):
             ROOT / "bootstrap.py",
             ROOT / "state_sync.py",
             ROOT / "run_app.py",
+            ROOT / "supervisor.py",
             ROOT / "dispatch_next.py",
             ROOT / ".github" / "workflows" / "worker.yml",
             ROOT / ".github" / "workflows" / "ci.yml",
